@@ -1,0 +1,1510 @@
+print("Binary Disintegration Death Effect")
+
+
+--//========================================================
+--// MATRIX DIGITAL DISINTEGRATION
+--// FULL VERSION - 0.12 SECOND CLONE DELAY
+--// WEAPON EXCLUSION FIX
+--//========================================================
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local Debris = game:GetService("Debris")
+
+local DEBUG = true
+
+--//========================================================
+--// CONFIGURATION
+--//========================================================
+
+local CONFIG = {
+    CloneCreationDelay = 0.2,
+
+    BinaryMinSize = 8,
+    BinaryMaxSize = 11,
+    BinaryMinSpeed = 3,
+    BinaryMaxSpeed = 7,
+    BinaryLifetime = 1.8,
+    BinarySpawnMinDelay = 0.12,
+    BinarySpawnMaxDelay = 0.2,
+    MaxActiveBinary = 8,
+
+    StartingOffset = -5,
+    AscensionHeight = 5.5,
+    AscensionDuration = 1.7,
+    AscensionUpdateRate = 0.045,
+    AscensionJitter = 0.08,
+    AscensionRotation = 0.07,
+
+    AscensionStretchMin = 0.88,
+    AscensionStretchMax = 1.15,
+    AscensionStretchChance = 0.65,
+
+    PartShrinkTime = 0.8,
+    PartDelay = 0.075,
+    EvaporationSteps = 9,
+    EvaporationUpdateRate = 0.075,
+
+    StretchMin = 0.65,
+    StretchMax = 1.3,
+    StretchIntensity = 0.22,
+
+    GlitchMinDelay = 0.045,
+    GlitchMaxDelay = 0.12,
+
+    HighlightChance = 0.4,
+    HighlightFadeTime = 0.18,
+
+    PartPixelMin = 5,
+    PartPixelMax = 8,
+    PixelCount = 45,
+    PixelLifetime = 2.5,
+    PixelMinSize = 0.07,
+    PixelMaxSize = 0.2,
+    PixelRiseMin = 0.8,
+    PixelRiseMax = 2.5,
+    PixelSpread = 1.4,
+
+    CloneCleanupTime = 12,
+    HealthCheckInterval = 1,
+}
+
+--//========================================================
+--// COLORS
+--//========================================================
+
+local GLITCH_COLORS = {
+    Color3.fromRGB(0, 35, 10),
+    Color3.fromRGB(0, 100, 30),
+    Color3.fromRGB(0, 200, 65),
+    Color3.fromRGB(50, 255, 110),
+    Color3.fromRGB(150, 255, 180),
+    Color3.fromRGB(220, 255, 230),
+    Color3.fromRGB(255, 255, 255),
+    Color3.fromRGB(0, 0, 0),
+}
+
+local BINARY_COLORS = {
+    Color3.fromRGB(0, 255, 55),
+    Color3.fromRGB(20, 255, 80),
+    Color3.fromRGB(0, 220, 45),
+    Color3.fromRGB(80, 255, 110),
+    Color3.fromRGB(150, 255, 170),
+    Color3.fromRGB(0, 190, 35),
+}
+
+local GLITCH_MATERIALS = {
+    Enum.Material.Neon,
+    Enum.Material.ForceField,
+    Enum.Material.Glass,
+    Enum.Material.Brick,
+    Enum.Material.Metal,
+    Enum.Material.Ice,
+    Enum.Material.SmoothPlastic,
+}
+
+--//========================================================
+--// PLAYER CACHE
+--//========================================================
+
+local playerNames = {}
+
+local function refreshPlayerNames()
+    table.clear(playerNames)
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        playerNames[player.Name] = true
+    end
+end
+
+refreshPlayerNames()
+
+--//========================================================
+--// HELPERS
+--//========================================================
+
+local function log(...)
+    if DEBUG then
+        print("[MATRIX DISINTEGRATION]", ...)
+    end
+end
+
+local function randomBetween(minimum, maximum)
+    return minimum + math.random() * (maximum - minimum)
+end
+
+local function randomVector(maximum)
+    return Vector3.new(
+        randomBetween(-maximum, maximum),
+        randomBetween(-maximum, maximum),
+        randomBetween(-maximum, maximum)
+    )
+end
+
+local function randomRainbow()
+    return Color3.fromHSV(math.random(), 1, 1)
+end
+
+local function randomGlitchColor()
+    if math.random() < 0.12 then
+        return randomRainbow()
+    end
+
+    return GLITCH_COLORS[math.random(1, #GLITCH_COLORS)]
+end
+
+local function getHealthNumber(valueObject)
+    if not valueObject then
+        return nil
+    end
+
+    return tonumber(valueObject.Value)
+end
+
+--//========================================================
+--// LIGHTWEIGHT LIVE ITEMS BLACKLIST
+--//========================================================
+
+local protectedItems = {}
+local itemsFolder = nil
+local itemsAddedConnection = nil
+local itemsRemovingConnection = nil
+
+local function protectItem(object)
+    protectedItems[object] = true
+end
+
+local function unprotectItem(object)
+    protectedItems[object] = nil
+end
+
+local function isBlacklisted(object)
+    if not object then
+        return false
+    end
+
+    if itemsFolder and itemsFolder.Parent then
+        if object == itemsFolder or object:IsDescendantOf(itemsFolder) then
+            return true
+        end
+    end
+
+    return protectedItems[object] == true
+end
+
+local function disconnectItemsFolder()
+    if itemsAddedConnection then
+        itemsAddedConnection:Disconnect()
+        itemsAddedConnection = nil
+    end
+
+    if itemsRemovingConnection then
+        itemsRemovingConnection:Disconnect()
+        itemsRemovingConnection = nil
+    end
+end
+
+local function registerItemsFolder(folder)
+    if not folder or folder == itemsFolder then
+        return
+    end
+
+    disconnectItemsFolder()
+
+    itemsFolder = folder
+    table.clear(protectedItems)
+
+    for _, descendant in ipairs(folder:GetDescendants()) do
+        protectItem(descendant)
+    end
+
+    itemsAddedConnection = folder.DescendantAdded:Connect(function(object)
+        protectItem(object)
+    end)
+
+    itemsRemovingConnection = folder.DescendantRemoving:Connect(function(object)
+        unprotectItem(object)
+    end)
+
+    log("Items blacklist active:", folder:GetFullName())
+end
+
+local existingItems = workspace:FindFirstChild("Items")
+
+if existingItems then
+    registerItemsFolder(existingItems)
+end
+
+workspace.ChildAdded:Connect(function(object)
+    if object.Name == "Items" then
+        registerItemsFolder(object)
+    end
+end)
+
+workspace.ChildRemoved:Connect(function(object)
+    if object == itemsFolder then
+        disconnectItemsFolder()
+        itemsFolder = nil
+        table.clear(protectedItems)
+        log("Items folder removed.")
+    end
+end)
+
+--//========================================================
+--// HEALTH FINDER
+--//========================================================
+
+local function getHealthValue(model)
+    if not model or not model.Parent then
+        return nil
+    end
+
+    if isBlacklisted(model) then
+        return nil
+    end
+
+    local health = model:FindFirstChild("VRHealth", true)
+
+    if health
+        and health:IsA("ValueBase")
+        and not isBlacklisted(health) then
+
+        return health
+    end
+
+    return nil
+end
+
+--//========================================================
+--// WEAPON EXCLUSION SYSTEM
+--//========================================================
+
+local function getWeaponContainer(character, object)
+    if not character or not object then
+        return nil
+    end
+
+    if not object:IsDescendantOf(character) then
+        return nil
+    end
+
+    local current = object
+
+    while current and current.Parent ~= character do
+        if current:IsA("Tool") then
+            return current
+        end
+
+        if current:IsA("Model") and current ~= character then
+            return current
+        end
+
+        current = current.Parent
+    end
+
+    if current and current.Parent == character then
+        if current:IsA("Model") or current:IsA("Tool") then
+            return current
+        end
+
+        if current:IsA("BasePart") then
+            local bodyNames = {
+                ["Head"] = true,
+                ["Torso"] = true,
+                ["UpperTorso"] = true,
+                ["LowerTorso"] = true,
+                ["HumanoidRootPart"] = true,
+                ["Left Arm"] = true,
+                ["Right Arm"] = true,
+                ["Left Leg"] = true,
+                ["Right Leg"] = true,
+                ["LeftHand"] = true,
+                ["RightHand"] = true,
+                ["LeftLowerArm"] = true,
+                ["RightLowerArm"] = true,
+                ["LeftUpperArm"] = true,
+                ["RightUpperArm"] = true,
+                ["LeftLowerLeg"] = true,
+                ["RightLowerLeg"] = true,
+                ["LeftUpperLeg"] = true,
+                ["RightUpperLeg"] = true,
+            }
+
+            if not bodyNames[current.Name] then
+                return current
+            end
+        end
+    end
+
+    return nil
+end
+
+local function isPlayerName(value)
+    return typeof(value) == "string"
+        and value ~= ""
+        and playerNames[value] == true
+end
+
+local function collectHeldWeapons(character, excluded)
+    for _, object in ipairs(character:GetDescendants()) do
+        if object.Name == "Held"
+            and object:IsA("StringValue")
+            and isPlayerName(object.Value) then
+
+            local weapon = getWeaponContainer(character, object)
+
+            if weapon and weapon ~= character then
+                excluded[weapon] = "Held by " .. object.Value
+
+                log(
+                    "Held weapon detected:",
+                    weapon:GetFullName(),
+                    "| Player:",
+                    object.Value
+                )
+            end
+        end
+    end
+end
+
+local function getConnectedPart(weld, arm)
+    if weld:IsA("WeldConstraint") then
+        if weld.Part0 == arm then
+            return weld.Part1
+        elseif weld.Part1 == arm then
+            return weld.Part0
+        end
+
+        if weld.Part0 and weld.Part0 ~= arm then
+            return weld.Part0
+        end
+
+        if weld.Part1 and weld.Part1 ~= arm then
+            return weld.Part1
+        end
+
+    elseif weld:IsA("JointInstance") then
+        if weld.Part0 == arm then
+            return weld.Part1
+        elseif weld.Part1 == arm then
+            return weld.Part0
+        end
+
+        if weld.Part0 and weld.Part0 ~= arm then
+            return weld.Part0
+        end
+
+        if weld.Part1 and weld.Part1 ~= arm then
+            return weld.Part1
+        end
+    end
+
+    return nil
+end
+
+local function inspectHoldWeld(character, arm, excluded)
+    if not arm then
+        return
+    end
+
+    for _, object in ipairs(arm:GetDescendants()) do
+        if object.Name == "Hold"
+            and (
+                object:IsA("Weld")
+                or object:IsA("ManualWeld")
+                or object:IsA("WeldConstraint")
+                or object:IsA("Motor6D")
+            ) then
+
+            local connectedPart = getConnectedPart(object, arm)
+
+            if connectedPart then
+                local weapon = getWeaponContainer(
+                    character,
+                    connectedPart
+                )
+
+                if weapon and weapon ~= character then
+                    excluded[weapon] = "Connected through " .. arm.Name .. ".Hold"
+
+                    log(
+                        "Hold weld weapon detected:",
+                        weapon:GetFullName(),
+                        "| Arm:",
+                        arm.Name
+                    )
+                else
+                    log(
+                        "Hold weld found, but connected part is outside character:",
+                        arm.Name
+                    )
+                end
+            end
+        end
+    end
+end
+
+local function collectHoldWeapons(character, excluded)
+    local leftArm = character:FindFirstChild("Left Arm", true)
+    local rightArm = character:FindFirstChild("Right Arm", true)
+
+    if leftArm and leftArm:IsA("BasePart") then
+        inspectHoldWeld(character, leftArm, excluded)
+    end
+
+    if rightArm and rightArm:IsA("BasePart") then
+        inspectHoldWeld(character, rightArm, excluded)
+    end
+end
+
+local function collectExcludedWeapons(character)
+    local excluded = {}
+
+    collectHeldWeapons(character, excluded)
+    collectHoldWeapons(character, excluded)
+
+    return excluded
+end
+
+local function cloneWithoutWeapons(character)
+    local excludedWeapons = collectExcludedWeapons(character)
+    local changedArchivable = {}
+
+    for weapon, reason in pairs(excludedWeapons) do
+        if weapon
+            and weapon.Parent
+            and weapon:IsDescendantOf(character) then
+
+            changedArchivable[weapon] = weapon.Archivable
+            weapon.Archivable = false
+
+            log(
+                "Excluding weapon from clone:",
+                weapon:GetFullName(),
+                "| Reason:",
+                reason
+            )
+        end
+    end
+
+    local oldCharacterArchivable = character.Archivable
+    character.Archivable = true
+
+    local success, clone = pcall(function()
+        return character:Clone()
+    end)
+
+    character.Archivable = oldCharacterArchivable
+
+    for weapon, oldValue in pairs(changedArchivable) do
+        if weapon then
+            weapon.Archivable = oldValue
+        end
+    end
+
+    if not success then
+        warn("[MATRIX DISINTEGRATION] Clone failed:", clone)
+        return nil
+    end
+
+    if not clone then
+        warn("[MATRIX DISINTEGRATION] Clone returned nil.")
+        return nil
+    end
+
+    return clone
+end
+
+--//========================================================
+--// CLONE PREPARATION
+--//========================================================
+
+local function prepareClone(character)
+    if not character or not character.Parent then
+        return nil
+    end
+
+    if isBlacklisted(character) then
+        return nil
+    end
+
+    local clone = cloneWithoutWeapons(character)
+
+    if not clone then
+        return nil
+    end
+
+    clone.Name = "MatrixDisintegrationEffect"
+
+    for _, object in ipairs(clone:GetDescendants()) do
+        if object.Name == "NameTag" then
+            object:Destroy()
+
+        elseif object:IsA("Script")
+            or object:IsA("LocalScript")
+            or object:IsA("ModuleScript") then
+
+            object:Destroy()
+
+        elseif object:IsA("BillboardGui") then
+            object:Destroy()
+
+        elseif object:IsA("Humanoid") then
+            object.DisplayDistanceType =
+                Enum.HumanoidDisplayDistanceType.None
+
+        elseif object:IsA("BasePart") then
+            object.Anchored = true
+            object.CanCollide = false
+            object.CanTouch = false
+            object.CanQuery = false
+            object.LocalTransparencyModifier = 0
+        end
+    end
+
+    local nestedItems = clone:FindFirstChild("Items", true)
+
+    while nestedItems do
+        nestedItems:Destroy()
+        nestedItems = clone:FindFirstChild("Items", true)
+    end
+
+    clone.Parent = workspace
+
+    return clone
+end
+
+--//========================================================
+--// HIGHLIGHTS
+--//========================================================
+
+local function createRandomFlash(part, parent)
+    if math.random() > CONFIG.HighlightChance then
+        return
+    end
+
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "MatrixRandomFlash"
+    highlight.Adornee = part
+    highlight.DepthMode = Enum.HighlightDepthMode.Occluded
+
+    highlight.FillColor = randomGlitchColor()
+    highlight.OutlineColor = Color3.fromRGB(220, 255, 230)
+    highlight.FillTransparency = 0.3
+    highlight.OutlineTransparency = 0.1
+    highlight.Parent = parent
+
+    TweenService:Create(
+        highlight,
+        TweenInfo.new(
+            CONFIG.HighlightFadeTime,
+            Enum.EasingStyle.Quad,
+            Enum.EasingDirection.Out
+        ),
+        {
+            FillTransparency = 1,
+            OutlineTransparency = 1,
+        }
+    ):Play()
+
+    Debris:AddItem(highlight, CONFIG.HighlightFadeTime + 0.1)
+end
+
+--//========================================================
+--// CONTINUOUS MATRIX BINARY
+--//========================================================
+
+local function createBinaryParticle(origin, onFinished)
+    local holder = Instance.new("Part")
+    holder.Name = "MatrixBinaryHolder"
+    holder.Size = Vector3.new(0.1, 0.1, 0.1)
+    holder.Transparency = 1
+    holder.Anchored = true
+    holder.CanCollide = false
+    holder.CanTouch = false
+    holder.CanQuery = false
+    holder.Position = origin
+    holder.Parent = workspace
+
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "MatrixBinary"
+    billboard.AlwaysOnTop = false
+    billboard.LightInfluence = 0
+    billboard.Size = UDim2.fromOffset(
+        math.random(CONFIG.BinaryMinSize, CONFIG.BinaryMaxSize),
+        math.random(CONFIG.BinaryMinSize, CONFIG.BinaryMaxSize)
+    )
+    billboard.Adornee = holder
+    billboard.Parent = holder
+
+    local label = Instance.new("TextLabel")
+    label.BackgroundTransparency = 1
+    label.Size = UDim2.fromScale(1, 1)
+    label.Text = math.random(0, 1) == 1 and "1" or "0"
+    label.Font = Enum.Font.Code
+    label.TextScaled = true
+    label.TextStrokeTransparency = 0.15
+    label.TextStrokeColor3 = Color3.fromRGB(0, 80, 15)
+    label.TextColor3 = BINARY_COLORS[
+        math.random(1, #BINARY_COLORS)
+    ]
+    label.Parent = billboard
+
+    local direction = Vector3.new(
+        randomBetween(-0.7, 0.7),
+        randomBetween(0.3, 1),
+        randomBetween(-0.7, 0.7)
+    ).Unit
+
+    local distance = randomBetween(
+        CONFIG.BinaryMinSpeed,
+        CONFIG.BinaryMaxSpeed
+    )
+
+    local travelTime = CONFIG.BinaryLifetime
+
+    TweenService:Create(
+        holder,
+        TweenInfo.new(
+            travelTime,
+            Enum.EasingStyle.Quad,
+            Enum.EasingDirection.Out
+        ),
+        {
+            Position = origin + direction * distance,
+        }
+    ):Play()
+
+    TweenService:Create(
+        label,
+        TweenInfo.new(
+            travelTime,
+            Enum.EasingStyle.Quad,
+            Enum.EasingDirection.Out
+        ),
+        {
+            TextTransparency = 1,
+            TextStrokeTransparency = 1,
+        }
+    ):Play()
+
+    local finished = false
+
+    local function finish()
+        if finished then
+            return
+        end
+
+        finished = true
+
+        if onFinished then
+            onFinished()
+        end
+    end
+
+    holder.Destroying:Connect(finish)
+
+    task.delay(travelTime + 0.15, function()
+        finish()
+
+        if holder.Parent then
+            holder:Destroy()
+        end
+    end)
+end
+
+local function startBinaryStream(clone)
+    if not clone or not clone.Parent then
+        return function() end
+    end
+
+    local stopped = false
+    local activeCount = 0
+
+    local function stop()
+        stopped = true
+    end
+
+    task.spawn(function()
+        while not stopped and clone.Parent do
+            local visibleParts = {}
+
+            for _, object in ipairs(clone:GetDescendants()) do
+                if object:IsA("BasePart")
+                    and object.Transparency < 0.99
+                    and object.Size.Magnitude > 0.04 then
+
+                    table.insert(visibleParts, object)
+                end
+            end
+
+            if #visibleParts == 0 then
+                break
+            end
+
+            if activeCount < CONFIG.MaxActiveBinary then
+                local part = visibleParts[
+                    math.random(1, #visibleParts)
+                ]
+
+                local offset = Vector3.new(
+                    randomBetween(-part.Size.X / 2, part.Size.X / 2),
+                    randomBetween(-part.Size.Y / 2, part.Size.Y / 2),
+                    randomBetween(-part.Size.Z / 2, part.Size.Z / 2)
+                )
+
+                local position = part.CFrame:PointToWorldSpace(offset)
+
+                activeCount += 1
+
+                createBinaryParticle(position, function()
+                    activeCount = math.max(0, activeCount - 1)
+                end)
+            end
+
+            task.wait(
+                randomBetween(
+                    CONFIG.BinarySpawnMinDelay,
+                    CONFIG.BinarySpawnMaxDelay
+                )
+            )
+        end
+
+        stopped = true
+        log("Binary stream ended:", clone.Name)
+    end)
+
+    return stop
+end
+
+--//========================================================
+--// PIXEL EVAPORATION
+--//========================================================
+
+local function createPixel(position, baseColor)
+    local pixel = Instance.new("Part")
+    pixel.Name = "MatrixEvaporationPixel"
+    pixel.Shape = Enum.PartType.Block
+
+    local size = randomBetween(
+        CONFIG.PixelMinSize,
+        CONFIG.PixelMaxSize
+    )
+
+    pixel.Size = Vector3.new(size, size, size)
+    pixel.Material = Enum.Material.Neon
+    pixel.Color = baseColor or randomGlitchColor()
+
+    pixel.Anchored = true
+    pixel.CanCollide = false
+    pixel.CanTouch = false
+    pixel.CanQuery = false
+
+    pixel.Transparency = 0.05
+    pixel.Position = position
+    pixel.Parent = workspace
+
+    local drift = Vector3.new(
+        randomBetween(-CONFIG.PixelSpread, CONFIG.PixelSpread),
+        randomBetween(CONFIG.PixelRiseMin, CONFIG.PixelRiseMax),
+        randomBetween(-CONFIG.PixelSpread, CONFIG.PixelSpread)
+    )
+
+    local travelTime = randomBetween(1.1, 2.1)
+
+    TweenService:Create(
+        pixel,
+        TweenInfo.new(
+            travelTime,
+            Enum.EasingStyle.Quad,
+            Enum.EasingDirection.Out
+        ),
+        {
+            Position = position + drift,
+            Transparency = 1,
+            Size = Vector3.new(
+                size * 0.15,
+                size * 0.15,
+                size * 0.15
+            ),
+        }
+    ):Play()
+
+    Debris:AddItem(pixel, CONFIG.PixelLifetime)
+end
+
+local function emitPixelsFromPart(part, count)
+    if not part or not part.Parent then
+        return
+    end
+
+    for i = 1, count do
+        if not part.Parent then
+            break
+        end
+
+        local size = part.Size
+        local cframe = part.CFrame
+
+        local offset = Vector3.new(
+            randomBetween(-size.X / 2, size.X / 2),
+            randomBetween(-size.Y / 2, size.Y / 2),
+            randomBetween(-size.Z / 2, size.Z / 2)
+        )
+
+        createPixel(cframe:PointToWorldSpace(offset), part.Color)
+
+        task.wait(randomBetween(0.055, 0.1))
+    end
+end
+
+--//========================================================
+--// STRETCHING
+--//========================================================
+
+local function getRandomStretch()
+    local intensity = CONFIG.StretchIntensity
+
+    local x = randomBetween(1 - intensity, 1 + intensity)
+    local y = randomBetween(1 - intensity, 1 + intensity)
+    local z = randomBetween(1 - intensity, 1 + intensity)
+
+    if math.random() < 0.3 then
+        local axis = math.random(1, 3)
+        local stretch = randomBetween(CONFIG.StretchMin, CONFIG.StretchMax)
+
+        if axis == 1 then
+            x = stretch
+        elseif axis == 2 then
+            y = stretch
+        else
+            z = stretch
+        end
+    end
+
+    return Vector3.new(x, y, z)
+end
+
+local function applyPartStretch(part, originalSize, scale)
+    if not part or not part.Parent then
+        return
+    end
+
+    part.Size = Vector3.new(
+        math.max(0.015, originalSize.X * scale.X),
+        math.max(0.015, originalSize.Y * scale.Y),
+        math.max(0.015, originalSize.Z * scale.Z)
+    )
+end
+
+--//========================================================
+--// ASCENSION
+--//========================================================
+
+local function ascendClone(clone)
+    if not clone or not clone.Parent then
+        return nil
+    end
+
+    local success, originalPivot = pcall(function()
+        return clone:GetPivot()
+    end)
+
+    if not success then
+        return nil
+    end
+
+    local originalSizes = {}
+    local parts = {}
+
+    for _, object in ipairs(clone:GetDescendants()) do
+        if object:IsA("BasePart") then
+            originalSizes[object] = object.Size
+            table.insert(parts, object)
+        end
+    end
+
+    local startingPivot =
+        originalPivot * CFrame.new(0, CONFIG.StartingOffset, 0)
+
+    clone:PivotTo(startingPivot)
+
+    log("Ascension started:", clone.Name)
+
+    local startTime = os.clock()
+    local lastGlitch = 0
+    local lastStretch = 0
+
+    while clone.Parent do
+        local elapsed = os.clock() - startTime
+
+        local alpha = math.clamp(
+            elapsed / CONFIG.AscensionDuration,
+            0,
+            1
+        )
+
+        local easedAlpha = 1 - (1 - alpha) ^ 2
+
+        local height =
+            CONFIG.StartingOffset
+            + (CONFIG.AscensionHeight * easedAlpha)
+
+        local jitter = randomVector(CONFIG.AscensionJitter)
+
+        local rotation = CFrame.Angles(
+            math.sin(elapsed * 4) * CONFIG.AscensionRotation,
+            math.sin(elapsed * 3) * CONFIG.AscensionRotation,
+            math.cos(elapsed * 5) * CONFIG.AscensionRotation
+        )
+
+        clone:PivotTo(
+            originalPivot
+            * CFrame.new(0, height, 0)
+            * rotation
+            * CFrame.new(jitter)
+        )
+
+        if os.clock() - lastGlitch >= randomBetween(0.065, 0.13) then
+            lastGlitch = os.clock()
+
+            for _, part in ipairs(parts) do
+                if part.Parent then
+                    part.Material = GLITCH_MATERIALS[
+                        math.random(1, #GLITCH_MATERIALS)
+                    ]
+
+                    part.Color = randomGlitchColor()
+
+                    if math.random() < 0.25 then
+                        createRandomFlash(part, clone)
+                    end
+                end
+            end
+        end
+
+        if os.clock() - lastStretch >= 0.11 then
+            lastStretch = os.clock()
+
+            for _, part in ipairs(parts) do
+                local originalSize = originalSizes[part]
+
+                if part.Parent and originalSize then
+                    if math.random() < CONFIG.AscensionStretchChance then
+                        local scale = getRandomStretch()
+
+                        scale = Vector3.new(
+                            math.clamp(scale.X, CONFIG.AscensionStretchMin, CONFIG.AscensionStretchMax),
+                            math.clamp(scale.Y, CONFIG.AscensionStretchMin, CONFIG.AscensionStretchMax),
+                            math.clamp(scale.Z, CONFIG.AscensionStretchMin, CONFIG.AscensionStretchMax)
+                        )
+
+                        applyPartStretch(part, originalSize, scale)
+                    else
+                        applyPartStretch(
+                            part,
+                            originalSize,
+                            Vector3.new(1, 1, 1)
+                        )
+                    end
+                end
+            end
+        end
+
+        if alpha >= 1 then
+            break
+        end
+
+        task.wait(CONFIG.AscensionUpdateRate)
+    end
+
+    if not clone.Parent then
+        return originalSizes
+    end
+
+    clone:PivotTo(
+        originalPivot * CFrame.new(0, CONFIG.AscensionHeight, 0)
+    )
+
+    for part, originalSize in pairs(originalSizes) do
+        if part.Parent then
+            part.Size = originalSize
+        end
+    end
+
+    log("Ascension completed:", clone.Name)
+
+    return originalSizes
+end
+
+--//========================================================
+--// PART EVAPORATION
+--//========================================================
+
+local function evaporatePart(part, originalSize, parent)
+    if not part or not part.Parent then
+        return
+    end
+
+    originalSize = originalSize or part.Size
+
+    local pixelCount = math.random(
+        CONFIG.PartPixelMin,
+        CONFIG.PartPixelMax
+    )
+
+    local baseCFrame = part.CFrame
+
+    for step = 1, CONFIG.EvaporationSteps do
+        if not part.Parent then
+            return
+        end
+
+        local progress = step / CONFIG.EvaporationSteps
+
+        part.Color = randomGlitchColor()
+
+        part.Material = GLITCH_MATERIALS[
+            math.random(1, #GLITCH_MATERIALS)
+        ]
+
+        local stretch = getRandomStretch()
+        local remaining = 1 - (progress * 0.78)
+
+        local scale = Vector3.new(
+            stretch.X * remaining,
+            stretch.Y * remaining,
+            stretch.Z * remaining
+        )
+
+        applyPartStretch(part, originalSize, scale)
+
+        part.CFrame = baseCFrame * CFrame.new(
+            randomBetween(-0.035, 0.035),
+            randomBetween(-0.04, 0.04),
+            randomBetween(-0.035, 0.035)
+        )
+
+        if pixelCount > 0 then
+            emitPixelsFromPart(part, 1)
+            pixelCount -= 1
+        end
+
+        if math.random() < 0.3 then
+            createRandomFlash(part, parent)
+        end
+
+        part.Transparency = math.clamp(progress * 0.75, 0, 0.95)
+
+        task.wait(CONFIG.EvaporationUpdateRate)
+    end
+
+    if not part.Parent then
+        return
+    end
+
+    local finalTween = TweenService:Create(
+        part,
+        TweenInfo.new(
+            0.2,
+            Enum.EasingStyle.Quad,
+            Enum.EasingDirection.In
+        ),
+        {
+            Size = Vector3.new(0.015, 0.015, 0.015),
+            Transparency = 1,
+        }
+    )
+
+    finalTween:Play()
+end
+
+--//========================================================
+--// CHARACTER DISINTEGRATION
+--//========================================================
+
+local function disintegrateCharacter(clone, originalSizes)
+    if not clone or not clone.Parent then
+        return
+    end
+
+    local parts = {}
+
+    for _, object in ipairs(clone:GetDescendants()) do
+        if object:IsA("BasePart") then
+            table.insert(parts, object)
+        end
+    end
+
+    table.sort(parts, function(a, b)
+        return a.Position.Y < b.Position.Y
+    end)
+
+    log("Evaporation started:", #parts, "parts")
+
+    for index, part in ipairs(parts) do
+        task.delay(
+            (index - 1) * CONFIG.PartDelay,
+            function()
+                if part.Parent and clone.Parent then
+                    evaporatePart(
+                        part,
+                        originalSizes and originalSizes[part],
+                        clone
+                    )
+                end
+            end
+        )
+    end
+
+    task.spawn(function()
+        if #parts == 0 then
+            return
+        end
+
+        for i = 1, CONFIG.PixelCount do
+            if not clone.Parent then
+                break
+            end
+
+            local part = parts[math.random(1, #parts)]
+
+            if part and part.Parent then
+                local offset = Vector3.new(
+                    randomBetween(-part.Size.X / 2, part.Size.X / 2),
+                    randomBetween(-part.Size.Y / 2, part.Size.Y / 2),
+                    randomBetween(-part.Size.Z / 2, part.Size.Z / 2)
+                )
+
+                createPixel(part.Position + offset, randomGlitchColor())
+            end
+
+            task.wait(0.045)
+        end
+    end)
+end
+
+--//========================================================
+--// MAIN EFFECT
+--//========================================================
+
+local function vaporize(character)
+    if not character or not character.Parent then
+        return nil
+    end
+
+    if isBlacklisted(character) then
+        return nil
+    end
+
+    log(
+        "Disintegration triggered:",
+        character.Name,
+        "| Clone delay:",
+        CONFIG.CloneCreationDelay
+    )
+
+    task.delay(CONFIG.CloneCreationDelay, function()
+        if not character or not character.Parent then
+            log("Clone creation cancelled: character no longer exists.")
+            return
+        end
+
+        if isBlacklisted(character) then
+            log("Clone creation cancelled: character is blacklisted.")
+            return
+        end
+
+        local success, result = pcall(function()
+            -- Weapons are detected immediately before cloning.
+            local clone = prepareClone(character)
+
+            if not clone then
+                warn("[MATRIX DISINTEGRATION] Could not clone character.")
+                return
+            end
+
+            log("Clone created:", character.Name)
+
+            local stopBinaryStream = startBinaryStream(clone)
+
+            local originalSizes = ascendClone(clone)
+
+            if clone.Parent then
+                disintegrateCharacter(clone, originalSizes)
+            end
+
+            task.delay(CONFIG.CloneCleanupTime, function()
+                stopBinaryStream()
+            end)
+
+            Debris:AddItem(clone, CONFIG.CloneCleanupTime)
+        end)
+
+        if not success then
+            warn("[MATRIX DISINTEGRATION] Effect error:", result)
+        end
+    end)
+
+    return true
+end
+
+--//========================================================
+--// HEALTH MONITORING
+--//========================================================
+
+local monitoredModels = {}
+
+local function disconnectHealth(state)
+    if state.healthConnection then
+        state.healthConnection:Disconnect()
+        state.healthConnection = nil
+    end
+
+    state.health = nil
+end
+
+local function checkHealth(model, state)
+    if not model.Parent then
+        return
+    end
+
+    local health = state.health
+
+    if not health or not health.Parent then
+        return
+    end
+
+    local number = getHealthNumber(health)
+
+    if number == nil then
+        return
+    end
+
+    if number > 0 then
+        if state.processed then
+            state.processed = false
+
+            log("Death detection reset:", model.Name, "Health:", number)
+        end
+
+        return
+    end
+
+    if number <= 0 and not state.processed then
+        state.processed = true
+
+        log("VRHealth reached 0:", model.Name)
+
+        local success, result = pcall(function()
+            return vaporize(model)
+        end)
+
+        if not success then
+            warn("[MATRIX DISINTEGRATION] Effect error:", result)
+        end
+    end
+end
+
+local function bindHealth(model, state)
+    local currentHealth = getHealthValue(model)
+
+    if currentHealth == state.health then
+        return
+    end
+
+    local previousHealth = state.health
+    local wasProcessed = state.processed
+
+    disconnectHealth(state)
+
+    if not currentHealth then
+        return
+    end
+
+    state.health = currentHealth
+
+    if previousHealth and wasProcessed then
+        state.processed = true
+    else
+        state.processed = false
+    end
+
+    log("Monitoring VRHealth:", model.Name)
+
+    state.healthConnection = currentHealth.Changed:Connect(function()
+        checkHealth(model, state)
+    end)
+
+    checkHealth(model, state)
+end
+
+--//========================================================
+--// MODEL CLEANUP
+--//========================================================
+
+local function cleanupModel(model)
+    local state = monitoredModels[model]
+
+    if not state then
+        return
+    end
+
+    disconnectHealth(state)
+
+    if state.descendantAdded then
+        state.descendantAdded:Disconnect()
+    end
+
+    if state.descendantRemoving then
+        state.descendantRemoving:Disconnect()
+    end
+
+    monitoredModels[model] = nil
+
+    log("Stopped monitoring:", model.Name)
+end
+
+--//========================================================
+--// MODEL MONITORING
+--//========================================================
+
+local function monitorModel(model)
+    if not model or not model:IsA("Model") then
+        return
+    end
+
+    if isBlacklisted(model) then
+        return
+    end
+
+    if not playerNames[model.Name] then
+        return
+    end
+
+    local existingState = monitoredModels[model]
+
+    if existingState then
+        bindHealth(model, existingState)
+        return
+    end
+
+    local state = {
+        health = nil,
+        healthConnection = nil,
+        processed = false,
+
+        descendantAdded = nil,
+        descendantRemoving = nil,
+    }
+
+    monitoredModels[model] = state
+
+    log("Found player model:", model.Name)
+
+    state.descendantAdded = model.DescendantAdded:Connect(function(object)
+        if object.Name == "VRHealth" then
+            task.defer(function()
+                if model.Parent then
+                    bindHealth(model, state)
+                end
+            end)
+        end
+    end)
+
+    state.descendantRemoving = model.DescendantRemoving:Connect(function(object)
+        if object == state.health then
+            task.defer(function()
+                if model.Parent then
+                    bindHealth(model, state)
+                end
+            end)
+        end
+    end)
+
+    bindHealth(model, state)
+end
+
+--//========================================================
+--// INITIAL SCAN
+--//========================================================
+
+local function scanForPlayers()
+    refreshPlayerNames()
+
+    for _, object in ipairs(workspace:GetDescendants()) do
+        if object:IsA("Model")
+            and playerNames[object.Name]
+            and not isBlacklisted(object) then
+
+            monitorModel(object)
+        end
+    end
+end
+
+scanForPlayers()
+
+--//========================================================
+--// NEW WORKSPACE OBJECTS
+--//========================================================
+
+workspace.DescendantAdded:Connect(function(object)
+    if object:IsA("Model") then
+        task.defer(function()
+            if object.Parent then
+                monitorModel(object)
+            end
+        end)
+    end
+end)
+
+workspace.DescendantRemoving:Connect(function(object)
+    if object:IsA("Model") then
+        cleanupModel(object)
+    end
+end)
+
+--//========================================================
+--// NEW PLAYERS
+--//========================================================
+
+Players.PlayerAdded:Connect(function(player)
+    playerNames[player.Name] = true
+
+    log("New player joined:", player.Name)
+
+    task.defer(scanForPlayers)
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+    playerNames[player.Name] = nil
+
+    log("Player leaving:", player.Name)
+
+    for model in pairs(monitoredModels) do
+        if model.Name == player.Name then
+            cleanupModel(model)
+        end
+    end
+end)
+
+--//========================================================
+--// HEALTH REPLACEMENT SAFETY CHECK
+--//========================================================
+
+task.spawn(function()
+    while true do
+        for model, state in pairs(monitoredModels) do
+            if not model.Parent or isBlacklisted(model) then
+                cleanupModel(model)
+            else
+                bindHealth(model, state)
+                checkHealth(model, state)
+            end
+        end
+
+        task.wait(CONFIG.HealthCheckInterval)
+    end
+end)
+
+log("Matrix Digital Disintegration loaded successfully.")
